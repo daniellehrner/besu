@@ -110,6 +110,11 @@ public class BytesHolder {
     if (!(obj instanceof BytesHolder other)) {
       return false;
     }
+    // most comparisons are of different values, and a remembered hash code tells those apart
+    // without copying a value that wraps part of a larger array
+    if (hashCode() != other.hashCode()) {
+      return false;
+    }
     return Arrays.equals(value.toArrayUnsafe(), other.value.toArrayUnsafe());
   }
 
