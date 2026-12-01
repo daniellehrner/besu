@@ -38,6 +38,10 @@ import org.apache.tuweni.bytes.Bytes;
 public class BytesHolder {
   private final Bytes value;
 
+  // the value's hash code, 0 until computed; holders are hash keys all over block processing, and
+  // this saves following the value to its boxed hash code each time
+  private int hashCode;
+
   /**
    * Constructs a BytesHolder with the given bytes value.
    *
@@ -117,7 +121,12 @@ public class BytesHolder {
   @Override
   @Deprecated
   public final int hashCode() {
-    return value.hashCode();
+    int hash = hashCode;
+    if (hash == 0) {
+      hash = value.hashCode();
+      hashCode = hash;
+    }
+    return hash;
   }
 
   /**

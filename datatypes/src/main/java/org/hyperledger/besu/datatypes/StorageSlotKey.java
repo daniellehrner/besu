@@ -14,7 +14,7 @@
  */
 package org.hyperledger.besu.datatypes;
 
-import java.util.Objects;
+import java.util.Arrays;
 import java.util.Optional;
 
 import jakarta.validation.constraints.NotNull;
@@ -89,12 +89,14 @@ public class StorageSlotKey implements Comparable<StorageSlotKey> {
       return false;
     }
     StorageSlotKey that = (StorageSlotKey) o;
-    return Objects.equals(slotHash.getBytes(), that.slotHash.getBytes());
+    // compares the arrays at once instead of byte by byte like Bytes.equals
+    return Arrays.equals(
+        slotHash.getBytes().toArrayUnsafe(), that.slotHash.getBytes().toArrayUnsafe());
   }
 
   @Override
   public int hashCode() {
-    return slotHash.getBytes().hashCode();
+    return slotHash.hashCode();
   }
 
   @Override
