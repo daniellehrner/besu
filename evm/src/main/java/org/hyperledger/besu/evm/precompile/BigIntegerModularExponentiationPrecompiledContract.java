@@ -125,6 +125,13 @@ public class BigIntegerModularExponentiationPrecompiledContract
     final Bytes declared =
         declaredInput(input, length_of_BASE, length_of_EXPONENT, length_of_MODULUS);
 
+    final byte[] inverse =
+        KnownPrimeInversion.invertModuloKnownPrime(
+            declared.toArrayUnsafe(), length_of_BASE, length_of_EXPONENT, length_of_MODULUS);
+    if (inverse != null) {
+      return PrecompileContractResult.success(Bytes.wrap(inverse));
+    }
+
     // OPTIMIZATION: overwrite native setting for this case
     if (LibArithmetic.ENABLED) {
       final int baseOffset = clampedToInt(BASE_OFFSET);
