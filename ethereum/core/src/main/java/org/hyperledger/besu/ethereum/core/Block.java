@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.core;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.datatypes.TransactionType;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.rlp.RLPOutput;
@@ -59,9 +60,42 @@ public class Block {
 
   public int getSize() {
     if (size < 0) {
-      size = toRlp().size();
+      size = calculateSize();
     }
     return size;
+  }
+
+  // The size toRlp() has, without encoding the transactions again: the encoded size of each is
+  // memoized together with its hash.
+  private int calculateSize() {
+    int transactionsSize = 0;
+    for (final Transaction transaction : body.getTransactions()) {
+      final int encodedSize = transaction.getSizeForBlockInclusion();
+      // a legacy transaction is written as it is, a typed one as a byte string
+      transactionsSize +=
+          TransactionType.FRONTIER.equals(transaction.getType())
+              ? encodedSize
+              : byteStringHeaderSize(encodedSize) + encodedSize;
+    }
+    int payloadSize =
+        RLP.encode(header::writeTo).size()
+            + listSize(transactionsSize)
+            + RLP.encode(out -> out.writeList(body.getOmmers(), BlockHeader::writeTo)).size();
+    if (body.getWithdrawals().isPresent()) {
+      payloadSize +=
+          RLP.encode(out -> out.writeList(body.getWithdrawals().get(), Withdrawal::writeTo)).size();
+    }
+    return listSize(payloadSize);
+  }
+
+  private static int listSize(final int payloadSize) {
+    return RLP.listHeader(payloadSize).size() + payloadSize;
+  }
+
+  private static int byteStringHeaderSize(final int size) {
+    // never a single byte below 0x80, which would need no header: a typed transaction starts with
+    // its type and holds a list
+    return size <= 55 ? 1 : 1 + (4 - Integer.numberOfLeadingZeros(size) / 8);
   }
 
   public void writeTo(final RLPOutput out) {
