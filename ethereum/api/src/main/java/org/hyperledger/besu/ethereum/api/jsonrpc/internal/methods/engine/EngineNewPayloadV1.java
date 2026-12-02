@@ -274,6 +274,12 @@ public sealed class EngineNewPayloadV1<
                     new IllegalStateException(
                         "Internal error: latestValidAncestor should always be present at this point"));
 
+    // the transactions start running on the parent state while the block is checked
+    if (startsExecutionAhead()
+        && protocolSpec.getBlockProcessor() instanceof MainnetParallelBlockProcessor parallel) {
+      parallel.startExecutionAhead(protocolContext, protocolSpec, block, maybeParentHeader.get());
+    }
+
     // recover senders in the background to speed up execution; the transactions are not validated
     // yet, so the recovery is stopped as soon as execution ends, whatever its outcome
     final SignatureRecoveryPrecomputation signatureRecovery =
@@ -530,6 +536,16 @@ public sealed class EngineNewPayloadV1<
 
   protected BlockBody createBlockBody(final EP executionPayload) {
     return new BlockBody(executionPayload.getTransactions(), Collections.emptyList());
+  }
+
+  /**
+   * Whether the payload's transactions start running before its block is checked. A payload that
+   * comes with a block access list runs on it instead.
+   *
+   * @return whether the transactions start ahead
+   */
+  protected boolean startsExecutionAhead() {
+    return true;
   }
 
   protected BlockProcessingResult rememberBlock(final Block block, final EP executionPayload) {

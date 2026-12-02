@@ -14,7 +14,10 @@
  */
 package org.hyperledger.besu.ethereum.mainnet.parallelization;
 
+import static org.hyperledger.besu.ethereum.mainnet.feemarket.ExcessBlobGasCalculator.calculateExcessBlobGasForParent;
+
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.BlockProcessingResult;
 import org.hyperledger.besu.ethereum.ProtocolContext;
@@ -28,6 +31,7 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetBlockProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.MiningBeneficiaryCalculator;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
+import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecBuilder;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.AccessLocationTracker;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
@@ -47,6 +51,7 @@ import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -59,6 +64,12 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
   private static final Executor cpuExecutor = BlockProcessingExecutors.cpuExecutor();
 
   private final Executor executor;
+
+  /** The runs started ahead for a block, which processing it takes over. */
+  private record ExecutionAhead(Hash blockHash, ParallelBlockTransactionProcessor processor) {}
+
+  private final AtomicReference<ExecutionAhead> executionAhead = new AtomicReference<>();
+  private int executionsTakenOver;
   private final Optional<Counter> confirmedParallelizedTransactionCounter;
   private final Optional<Counter> conflictingButCachedTransactionCounter;
 
@@ -158,6 +169,85 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
 
   @Override
   protected Optional<ParallelBlockTransactionProcessor> startParallelExecution(
+      final ProtocolContext protocolContext,
+      final BlockHeader blockHeader,
+      final List<Transaction> transactions,
+      final Address miningBeneficiary,
+      final BlockHashLookup blockHashLookup,
+      final Wei blobGasPrice,
+      final Optional<BlockAccessListBuilder> blockAccessListBuilder,
+      final Optional<BlockAccessList> blockAccessList,
+      final Optional<BlockHeader> maybeParentHeader) {
+    final ExecutionAhead ahead = executionAhead.getAndSet(null);
+    if (ahead != null) {
+      // the block hash covers the transactions and everything the runs read from the header
+      if (ahead.blockHash().equals(blockHeader.getHash())
+          && blockAccessListBuilder.isEmpty()
+          && blockAccessList.isEmpty()) {
+        executionsTakenOver++;
+        return Optional.of(ahead.processor());
+      }
+      ahead.processor().abort();
+    }
+    return start(
+        protocolContext,
+        blockHeader,
+        transactions,
+        miningBeneficiary,
+        blockHashLookup,
+        blobGasPrice,
+        blockAccessListBuilder,
+        blockAccessList,
+        maybeParentHeader);
+  }
+
+  /**
+   * Starts running the transactions of a block on its parent's state before the block is checked,
+   * so that its processing finds them under way instead of starting them after the checks and the
+   * system calls before its first transaction. Processing the block takes the runs over. The next
+   * start, or the processing of another block, aborts runs that were not taken over, as those of a
+   * block found invalid.
+   *
+   * @param protocolContext the protocol context
+   * @param protocolSpec the protocol spec of the block
+   * @param block the block, whose header is not checked yet
+   * @param parentHeader the header of the block's parent
+   */
+  public void startExecutionAhead(
+      final ProtocolContext protocolContext,
+      final ProtocolSpec protocolSpec,
+      final Block block,
+      final BlockHeader parentHeader) {
+    final BlockHeader header = block.getHeader();
+    final Optional<ParallelBlockTransactionProcessor> processor =
+        start(
+            protocolContext,
+            header,
+            block.getBody().getTransactions(),
+            miningBeneficiaryCalculator.calculateBeneficiary(header),
+            protocolSpec
+                .getPreExecutionProcessor()
+                .createBlockHashLookup(protocolContext.getBlockchain(), header),
+            protocolSpec
+                .getFeeMarket()
+                .blobGasPricePerGas(calculateExcessBlobGasForParent(protocolSpec, parentHeader)),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of(parentHeader));
+    final ExecutionAhead replaced =
+        executionAhead.getAndSet(
+            processor.map(started -> new ExecutionAhead(block.getHash(), started)).orElse(null));
+    if (replaced != null) {
+      replaced.processor().abort();
+    }
+  }
+
+  @VisibleForTesting
+  int executionsTakenOver() {
+    return executionsTakenOver;
+  }
+
+  private Optional<ParallelBlockTransactionProcessor> start(
       final ProtocolContext protocolContext,
       final BlockHeader blockHeader,
       final List<Transaction> transactions,

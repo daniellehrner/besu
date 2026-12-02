@@ -84,6 +84,21 @@ class OptimisticParallelBlockProcessorIntegrationTest {
   private static final BalConfiguration OPTIMISTIC_CONFIG =
       ImmutableBalConfiguration.builder().isPerfectParallelizationEnabled(false).build();
 
+  private static ExecutionContextTestFixture osakaContext() {
+    try (InputStream resource =
+        OptimisticParallelBlockProcessorIntegrationTest.class.getResourceAsStream(GENESIS_CONFIG)) {
+      final ObjectNode genesis =
+          JsonUtil.objectNodeFromString(
+              new String(resource.readAllBytes(), StandardCharsets.UTF_8));
+      ((ObjectNode) genesis.get("config")).remove("amsterdamTime");
+      return ExecutionContextTestFixture.builder(GenesisConfig.fromConfig(genesis))
+          .dataStorageFormat(DataStorageFormat.BONSAI)
+          .build();
+    } catch (final IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
   private static String getVariant() {
     return "Optimistic (Collision Detection)";
   }
@@ -127,6 +142,96 @@ class OptimisticParallelBlockProcessorIntegrationTest {
     @Override
     protected BalConfiguration getBalConfiguration() {
       return OPTIMISTIC_CONFIG;
+    }
+  }
+
+  @Nested
+  @DisplayName("Simple Transfers, started ahead")
+  class SimpleTransfersStartedAhead extends AbstractSimpleTransferTest {
+    // execution ahead is for blocks before Amsterdam, which carry no block access list
+    @Override
+    protected ExecutionContextTestFixture createFreshContext() {
+      return osakaContext();
+    }
+
+    @Override
+    protected boolean buildsBlockAccessLists() {
+      return false;
+    }
+
+    @Override
+    protected String getVariantName() {
+      return getVariant();
+    }
+
+    @Override
+    protected BalConfiguration getBalConfiguration() {
+      return OPTIMISTIC_CONFIG;
+    }
+
+    @Override
+    protected ExecutionAhead executionAhead() {
+      return ExecutionAhead.SAME_BLOCK;
+    }
+  }
+
+  @Nested
+  @DisplayName("Storage Dependency (Collision Detection), started ahead")
+  class StorageDependencyStartedAhead extends AbstractStorageDependencyTest {
+    // execution ahead is for blocks before Amsterdam, which carry no block access list
+    @Override
+    protected ExecutionContextTestFixture createFreshContext() {
+      return osakaContext();
+    }
+
+    @Override
+    protected boolean buildsBlockAccessLists() {
+      return false;
+    }
+
+    @Override
+    protected String getVariantName() {
+      return getVariant();
+    }
+
+    @Override
+    protected BalConfiguration getBalConfiguration() {
+      return OPTIMISTIC_CONFIG;
+    }
+
+    @Override
+    protected ExecutionAhead executionAhead() {
+      return ExecutionAhead.SAME_BLOCK;
+    }
+  }
+
+  @Nested
+  @DisplayName("Contract Storage, another block started ahead")
+  class ContractStorageAfterAnotherBlockStartedAhead extends AbstractContractStorageTest {
+    // execution ahead is for blocks before Amsterdam, which carry no block access list
+    @Override
+    protected ExecutionContextTestFixture createFreshContext() {
+      return osakaContext();
+    }
+
+    @Override
+    protected boolean buildsBlockAccessLists() {
+      return false;
+    }
+
+    @Override
+    protected String getVariantName() {
+      return getVariant();
+    }
+
+    @Override
+    protected BalConfiguration getBalConfiguration() {
+      return OPTIMISTIC_CONFIG;
+    }
+
+    @Override
+    protected ExecutionAhead executionAhead() {
+      return ExecutionAhead.OTHER_BLOCK;
     }
   }
 

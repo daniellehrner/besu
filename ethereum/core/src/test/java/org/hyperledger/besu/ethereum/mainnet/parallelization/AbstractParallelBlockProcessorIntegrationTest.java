@@ -47,6 +47,7 @@ import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -76,6 +77,17 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
   }
 
   // ==================== Context Creation ====================
+
+  /** Which block's transactions start running before the block under test is processed. */
+  protected enum ExecutionAhead {
+    NONE,
+    SAME_BLOCK,
+    OTHER_BLOCK
+  }
+
+  protected ExecutionAhead executionAhead() {
+    return ExecutionAhead.NONE;
+  }
 
   /** Whether the genesis activates Amsterdam, so that blocks build a block access list. */
   protected boolean buildsBlockAccessLists() {
@@ -114,6 +126,38 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
         BlockHeader::getCoinbase,
         ctx.getProtocolSchedule(),
         getBalConfiguration());
+  }
+
+  private void startExecutionAhead(
+      final ExecutionContextTestFixture ctx,
+      final BlockProcessor processor,
+      final Block block,
+      final Wei baseFee) {
+    if (executionAhead() == ExecutionAhead.NONE) {
+      return;
+    }
+    // another block of the same parent, as one whose payload turns out invalid: the same
+    // transactions in reverse order and another fee recipient, so that taking its runs over would
+    // execute the block wrongly
+    final List<Transaction> reversed = new ArrayList<>(block.getBody().getTransactions());
+    Collections.reverse(reversed);
+    final Block ahead =
+        executionAhead() == ExecutionAhead.SAME_BLOCK
+            ? block
+            : createBlock(
+                ctx,
+                Hash.EMPTY_TRIE_HASH,
+                baseFee,
+                Address.fromHexString("0x00000000000000000000000000000000000dead1"),
+                reversed.toArray(Transaction[]::new));
+    final BlockHeader parentHeader =
+        ctx.getBlockchain().getBlockHeader(block.getHeader().getParentHash()).orElseThrow();
+    ((MainnetParallelBlockProcessor) processor)
+        .startExecutionAhead(
+            ctx.getProtocolContext(),
+            ctx.getProtocolSchedule().getByBlockHeader(block.getHeader()),
+            ahead,
+            parentHeader);
   }
 
   // ==================== Block Construction ====================
@@ -422,6 +466,7 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
     final MutableWorldState parWs = parCtx.getStateArchive().getWorldState();
     final Block parBlock = createBlock(parCtx, stateRoot, baseFee, coinbase, txs);
     final BlockProcessor parProcessor = createParallelProcessor(parCtx);
+    startExecutionAhead(parCtx, parProcessor, parBlock, baseFee);
     final BlockProcessingResult parResult =
         parProcessor.processBlock(
             BlockExecutionContext.builder()
@@ -430,6 +475,11 @@ public abstract class AbstractParallelBlockProcessorIntegrationTest {
                 .block(parBlock)
                 .blockAccessList(Optional.empty())
                 .build());
+    if (executionAhead() != ExecutionAhead.NONE) {
+      // only the runs of the processed block itself are taken over
+      assertThat(((MainnetParallelBlockProcessor) parProcessor).executionsTakenOver())
+          .isEqualTo(executionAhead() == ExecutionAhead.SAME_BLOCK ? 1 : 0);
+    }
     assertTrue(
         parResult.isSuccessful(),
         getVariantName()
