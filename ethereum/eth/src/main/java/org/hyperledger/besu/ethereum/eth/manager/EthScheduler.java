@@ -86,7 +86,8 @@ public class EthScheduler {
             metricsSystem),
         MonitoredExecutors.newCachedThreadPool(
             EthScheduler.class.getSimpleName() + "-Services", metricsSystem),
-        MonitoredExecutors.newFixedThreadPool(
+        // newPayload starts its sender recovery here, and each task would start a thread
+        MonitoredExecutors.newFixedThreadPoolKeepingThreads(
             EthScheduler.class.getSimpleName() + "-Computation",
             computationWorkerCount,
             metricsSystem),
