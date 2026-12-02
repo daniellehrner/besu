@@ -40,6 +40,7 @@ import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -98,6 +99,49 @@ class BonsaiCachedMerkleTrieLoaderTest {
     final Hash hashAccountZero = accounts.get(0).addressHash();
     assertThat(cachedTrie.get(hashAccountZero.getBytes()))
         .isEqualTo(trie.get(hashAccountZero.getBytes()));
+  }
+
+  @Test
+  void shouldPreloadAccountNodesOnPreloadThreads() {
+    final List<Thread> readers = new CopyOnWriteArrayList<>();
+    Mockito.doAnswer(
+            invocation -> {
+              readers.add(Thread.currentThread());
+              return invocation.callRealMethod();
+            })
+        .when(inMemoryWorldState)
+        .getTrieNodeFromCacheOrStorage(Mockito.any(), Mockito.any());
+
+    merkleTrieLoader.preLoadAccount(
+        inMemoryWorldState, Hash.wrap(trie.getRootHash()), accounts.get(0));
+
+    final BonsaiWorldStateKeyValueStorage emptyStorage =
+        new BonsaiWorldStateKeyValueStorage(
+            new InMemoryKeyValueStorageProvider(),
+            new NoOpMetricsSystem(),
+            DataStorageConfiguration.DEFAULT_BONSAI_CONFIG);
+    final StoredMerklePatriciaTrie<Bytes, Bytes> cachedTrie =
+        new StoredMerklePatriciaTrie<>(
+            (Bytes location, Bytes32 hash) ->
+                merkleTrieLoader.getAccountStateTrieNode(
+                    emptyStorage, location, Bytes32.wrap(hash)),
+            trie.getRootHash(),
+            Function.identity(),
+            Function.identity());
+    final Hash hashAccountZero = accounts.get(0).addressHash();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(cachedTrie.get(hashAccountZero.getBytes()))
+                    .isEqualTo(trie.get(hashAccountZero.getBytes())));
+
+    assertThat(readers)
+        .isNotEmpty()
+        .allSatisfy(
+            reader -> {
+              assertThat(reader.isVirtual()).isFalse();
+              assertThat(reader.getName()).startsWith("besu-block-preload-");
+            });
   }
 
   @Test
