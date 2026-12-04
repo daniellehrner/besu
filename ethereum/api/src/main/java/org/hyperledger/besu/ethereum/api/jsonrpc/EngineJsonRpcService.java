@@ -19,6 +19,7 @@ import static org.apache.tuweni.net.tls.VertxTrustOptions.allowlistClients;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils.truncToken;
 
 import org.hyperledger.besu.ethereum.api.handlers.HandlerFactory;
+import org.hyperledger.besu.ethereum.api.handlers.StreamingPayloadReader;
 import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils;
@@ -502,6 +503,12 @@ public class EngineJsonRpcService {
                 .addOriginWithRegex(buildCorsRegexFromConfig())
                 .allowedHeader("*")
                 .allowedHeader("content-type"));
+    // reads a large request as it arrives, the body handler then lets it through
+    router
+        .route()
+        .handler(
+            StreamingPayloadReader.handler(
+                config.getMaxRequestContentLength(), this::isAuthenticated));
     router
         .route()
         .handler(
@@ -568,6 +575,25 @@ public class EngineJsonRpcService {
           .handler(DefaultAuthenticationService::handleDisabledLogin);
     }
     return router;
+  }
+
+  /**
+   * Whether a request carries a valid token, known before its body is read. A token whose check
+   * does not finish at once counts as not valid here.
+   */
+  private boolean isAuthenticated(final HttpServerRequest request) {
+    if (authenticationService.isEmpty()) {
+      return true;
+    }
+    final String token =
+        AuthenticationUtils.getJwtTokenFromAuthorizationHeaderValue(
+            request.getHeader("Authorization"));
+    if (token == null) {
+      return false;
+    }
+    final boolean[] valid = {false};
+    authenticationService.get().authenticate(token, user -> valid[0] = user.isPresent());
+    return valid[0];
   }
 
   private void createSpan(final RoutingContext routingContext) {

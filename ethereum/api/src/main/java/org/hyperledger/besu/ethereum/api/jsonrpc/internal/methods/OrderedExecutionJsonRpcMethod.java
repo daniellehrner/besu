@@ -21,6 +21,8 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
+import org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer;
+import org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer.EarlyDecoding;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -74,7 +76,12 @@ public abstract class OrderedExecutionJsonRpcMethod extends ExecutionEngineJsonR
   @Override
   public final JsonRpcResponse response(final JsonRpcRequestContext request) {
     final CompletableFuture<JsonRpcResponse> cf = new CompletableFuture<>();
-    final Supplier<JsonRpcResponse> call = () -> computeResponseSafely(request);
+    // the parameters are read on the thread of the series, with what was decoded on this one
+    final EarlyDecoding earlyDecoding = BlockBodyListDeserializer.currentEarlyDecoding();
+    final Supplier<JsonRpcResponse> call =
+        () ->
+            BlockBodyListDeserializer.withEarlyDecoding(
+                earlyDecoding, () -> computeResponseSafely(request));
     final Future<JsonRpcResponse> response =
         switch (precedence) {
           case FORKCHOICE_UPDATED ->

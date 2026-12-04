@@ -26,11 +26,14 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
@@ -92,10 +95,184 @@ public final class TransactionJson {
       super(List.class);
     }
 
+    private static final ThreadLocal<EarlyDecoding> EARLY_DECODING = new ThreadLocal<>();
+
+    /**
+     * Reads parameters on this thread taking the transactions from an early decoding of the same
+     * transactions.
+     *
+     * @param decoding the early decoding, or null
+     * @param reading reads the parameters
+     * @return what the reading returns
+     * @param <T> the type of what the reading returns
+     */
+    public static <T> T withEarlyDecoding(final EarlyDecoding decoding, final Supplier<T> reading) {
+      if (decoding == null) {
+        return reading.get();
+      }
+      EARLY_DECODING.set(decoding);
+      try {
+        return reading.get();
+      } finally {
+        EARLY_DECODING.remove();
+      }
+    }
+
+    /**
+     * The early decoding the parameters read on this thread take their transactions from, to read
+     * them on another thread with {@link #withEarlyDecoding}.
+     *
+     * @return the decoding, or null
+     */
+    public static EarlyDecoding currentEarlyDecoding() {
+      return EARLY_DECODING.get();
+    }
+
+    /**
+     * Transactions being decoded ahead of reading the parameters they are in.
+     *
+     * @param encoded the transactions as they are in the request
+     * @param decoded the transactions, null if one could not be decoded
+     */
+    public record EarlyDecoding(String[] encoded, CompletableFuture<List<Transaction>> decoded) {
+
+      private List<Transaction> decodedIfSameAs(final String[] other) {
+        if (other.length != encoded.length) {
+          return null;
+        }
+        for (int i = 0; i < other.length; i++) {
+          if (!Objects.equals(other[i], encoded[i])) {
+            return null;
+          }
+        }
+        return decoded.join();
+      }
+    }
+
+    /**
+     * Decodes the transactions of a payload in batches, each as soon as it has been read from the
+     * request, and hashes their root once the last has been read.
+     */
+    public static final class StreamingDecoding {
+      private static final int BATCH = 16;
+
+      private final List<String> encoded = new ArrayList<>();
+      private final List<CompletableFuture<Bytes[]>> opaqueBatches = new ArrayList<>();
+      private final List<CompletableFuture<Transaction[]>> decodedBatches = new ArrayList<>();
+      private int batchStart;
+
+      /**
+       * Adds the next transaction of the payload.
+       *
+       * @param transaction the transaction as it is in the request
+       */
+      public void add(final String transaction) {
+        encoded.add(transaction);
+        if (encoded.size() - batchStart == BATCH) {
+          submitBatch();
+        }
+      }
+
+      /**
+       * Ends the transactions of the payload.
+       *
+       * @return the decoding, for {@link #withEarlyDecoding}
+       */
+      public EarlyDecoding finish() {
+        if (batchStart < encoded.size()) {
+          submitBatch();
+        }
+        final CompletableFuture<Hash> root =
+            CompletableFuture.allOf(opaqueBatches.toArray(CompletableFuture[]::new))
+                .thenApplyAsync(
+                    ignored -> {
+                      final List<Bytes> opaque = new ArrayList<>(encoded.size());
+                      for (final CompletableFuture<Bytes[]> batch : opaqueBatches) {
+                        final Bytes[] bytes = batch.join();
+                        if (bytes == null) {
+                          throw new IllegalArgumentException("Undecodable transaction");
+                        }
+                        opaque.addAll(Arrays.asList(bytes));
+                      }
+                      return BodyValidation.transactionsRootOfOpaqueBytes(opaque);
+                    },
+                    ForkJoinPool.commonPool());
+        final CompletableFuture<List<Transaction>> decoded =
+            CompletableFuture.allOf(decodedBatches.toArray(CompletableFuture[]::new))
+                .thenApply(
+                    ignored -> {
+                      final Transaction[] transactions = new Transaction[encoded.size()];
+                      int index = 0;
+                      for (final CompletableFuture<Transaction[]> batch : decodedBatches) {
+                        final Transaction[] decodedBatch = batch.join();
+                        if (decodedBatch == null) {
+                          // decoded again when the parameters are read, which reports the failure
+                          root.cancel(false);
+                          return null;
+                        }
+                        System.arraycopy(decodedBatch, 0, transactions, index, decodedBatch.length);
+                        index += decodedBatch.length;
+                      }
+                      return new RootedTransactionList(transactions, root);
+                    });
+        return new EarlyDecoding(encoded.toArray(String[]::new), decoded);
+      }
+
+      private void submitBatch() {
+        final String[] batch = encoded.subList(batchStart, encoded.size()).toArray(String[]::new);
+        batchStart = encoded.size();
+        final CompletableFuture<Bytes[]> opaque =
+            CompletableFuture.supplyAsync(() -> hexBatch(batch), ForkJoinPool.commonPool());
+        opaqueBatches.add(opaque);
+        decodedBatches.add(
+            opaque.thenApplyAsync(StreamingDecoding::decodeBatch, ForkJoinPool.commonPool()));
+      }
+
+      private static Bytes[] hexBatch(final String[] batch) {
+        final Bytes[] opaque = new Bytes[batch.length];
+        try {
+          for (int i = 0; i < batch.length; i++) {
+            opaque[i] = Bytes.fromHexString(batch[i]);
+          }
+        } catch (final RuntimeException e) {
+          return null;
+        }
+        return opaque;
+      }
+
+      private static Transaction[] decodeBatch(final Bytes[] opaque) {
+        if (opaque == null) {
+          return null;
+        }
+        final Transaction[] decoded = new Transaction[opaque.length];
+        try {
+          for (int i = 0; i < opaque.length; i++) {
+            decoded[i] =
+                TransactionDecoder.decodeOpaqueBytes(opaque[i], EncodingContext.BLOCK_BODY);
+            // the root is only that of the transactions if each encodes back to its bytes
+            if (!TransactionEncoder.encodeOpaqueBytes(decoded[i], EncodingContext.BLOCK_BODY)
+                .equals(opaque[i])) {
+              return null;
+            }
+          }
+        } catch (final RuntimeException e) {
+          return null;
+        }
+        return decoded;
+      }
+    }
+
     @Override
     public List<Transaction> deserialize(
         final JsonParser jsonParser, final DeserializationContext context) throws IOException {
       final String[] encoded = context.readValue(jsonParser, String[].class);
+      final EarlyDecoding early = EARLY_DECODING.get();
+      if (early != null) {
+        final List<Transaction> decoded = early.decodedIfSameAs(encoded);
+        if (decoded != null) {
+          return decoded;
+        }
+      }
       if (encoded.length >= MIN_TRANSACTIONS_TO_DECODE_IN_PARALLEL) {
         final List<Transaction> rooted = decodeWhileHashingRoot(encoded);
         if (rooted != null) {

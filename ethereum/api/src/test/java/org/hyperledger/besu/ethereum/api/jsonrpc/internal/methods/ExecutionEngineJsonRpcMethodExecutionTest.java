@@ -24,6 +24,8 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.OrderedExecuti
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.engine.EngineCallListener;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcSuccessResponse;
+import org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer;
+import org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer.EarlyDecoding;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeers;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
@@ -33,6 +35,7 @@ import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -331,6 +334,25 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
     assertThat(newPayloadResponse.get(10, TimeUnit.SECONDS).getType())
         .isEqualTo(RpcResponseType.SUCCESS);
     assertThat(events).containsExactly("forkchoiceUpdated", "newPayload");
+  }
+
+  @Test
+  public void anOrderedCallReadsItsParametersWithItsCallersEarlyDecoding() {
+    final EarlyDecoding early =
+        new EarlyDecoding(new String[0], CompletableFuture.completedFuture(List.of()));
+    final AtomicReference<EarlyDecoding> seen = new AtomicReference<>();
+    final OrderedStubEngineMethod method =
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              seen.set(BlockBodyListDeserializer.currentEarlyDecoding());
+              return success(req);
+            });
+
+    BlockBodyListDeserializer.withEarlyDecoding(early, () -> call(method));
+
+    assertThat(seen.get()).isSameAs(early);
+    assertThat(BlockBodyListDeserializer.currentEarlyDecoding()).isNull();
   }
 
   private JsonRpcResponse success(final JsonRpcRequestContext request) {

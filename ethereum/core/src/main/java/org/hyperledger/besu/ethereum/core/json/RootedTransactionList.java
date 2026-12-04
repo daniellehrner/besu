@@ -20,7 +20,9 @@ import org.hyperledger.besu.ethereum.core.Transaction;
 import java.util.AbstractList;
 import java.util.Optional;
 import java.util.RandomAccess;
-import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 
 /**
  * An unmodifiable list of decoded transactions whose transactions root was hashed from the bytes
@@ -29,10 +31,9 @@ import java.util.concurrent.ForkJoinTask;
 public final class RootedTransactionList extends AbstractList<Transaction> implements RandomAccess {
 
   private final Transaction[] transactions;
-  private final ForkJoinTask<Hash> transactionsRoot;
+  private final Future<Hash> transactionsRoot;
 
-  RootedTransactionList(
-      final Transaction[] transactions, final ForkJoinTask<Hash> transactionsRoot) {
+  RootedTransactionList(final Transaction[] transactions, final Future<Hash> transactionsRoot) {
     this.transactions = transactions;
     this.transactionsRoot = transactionsRoot;
   }
@@ -54,8 +55,11 @@ public final class RootedTransactionList extends AbstractList<Transaction> imple
    */
   public Optional<Hash> transactionsRoot() {
     try {
-      return Optional.of(transactionsRoot.join());
-    } catch (final RuntimeException e) {
+      return Optional.of(transactionsRoot.get());
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return Optional.empty();
+    } catch (final ExecutionException | CancellationException e) {
       return Optional.empty();
     }
   }

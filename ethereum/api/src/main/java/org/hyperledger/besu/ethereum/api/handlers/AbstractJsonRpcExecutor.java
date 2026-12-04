@@ -89,7 +89,18 @@ public abstract class AbstractJsonRpcExecutor {
         spanContext,
         () -> !ctx.response().closed(),
         jsonRequest,
-        req -> req.mapTo(JsonRpcRequest.class));
+        req -> requestOf(req, ctx));
+  }
+
+  /** A request parsed as it arrived needs no mapping, as its values are those mapping yields. */
+  private static JsonRpcRequest requestOf(final JsonObject jsonRequest, final RoutingContext ctx) {
+    if (ctx.get(StreamingPayloadReader.PARSED_REQUEST) != null) {
+      final Optional<JsonRpcRequest> request = JsonRpcRequest.fromTree(jsonRequest.getMap());
+      if (request.isPresent()) {
+        return request.get();
+      }
+    }
+    return jsonRequest.mapTo(JsonRpcRequest.class);
   }
 
   protected static void handleJsonRpcError(
