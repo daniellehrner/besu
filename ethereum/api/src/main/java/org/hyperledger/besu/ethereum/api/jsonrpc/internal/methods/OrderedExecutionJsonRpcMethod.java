@@ -17,18 +17,22 @@ package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 import static com.google.common.base.Preconditions.checkState;
 
 import org.hyperledger.besu.datatypes.HardforkId;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequest;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.JsonRpcRequestContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
+import com.google.common.base.Suppliers;
 import io.vertx.core.Future;
+import io.vertx.core.json.JsonObject;
 
 /**
  * Base class for the engine methods whose calls are processed serially, in the order they were
@@ -58,6 +62,10 @@ public abstract class OrderedExecutionJsonRpcMethod extends ExecutionEngineJsonR
   // response. Uses the same default (30s) as JsonRpcConfiguration.DEFAULT_HTTP_TIMEOUT_SEC.
   private static final long ENGINE_API_RESPONSE_TIMEOUT_MS = 30_000L;
 
+  // set while a request is handled whole on the thread of its series
+  private static final ThreadLocal<Boolean> ON_SEQUENCER_THREAD =
+      ThreadLocal.withInitial(() -> false);
+
   private final EngineOrderPrecedence precedence;
   private final EngineCallSequencer sequencer;
 
@@ -71,8 +79,52 @@ public abstract class OrderedExecutionJsonRpcMethod extends ExecutionEngineJsonR
     this.sequencer = EngineCallSequencer.of(syncVertx);
   }
 
+  /**
+   * Handles a whole request on the thread its series runs on, in the order of the calls handed over
+   * so far, so that the call is answered there instead of on a worker thread waiting for it.
+   *
+   * @param request the parsed request, which a forkchoiceUpdated call is asked about whether it
+   *     still depends on the earlier calls
+   * @param handler the handler of the request, which calls {@link #response} on that thread
+   * @return completes once the request is handled
+   */
+  public final Future<Void> handleOnSequencerThread(
+      final JsonObject request, final Runnable handler) {
+    final Supplier<Void> whole =
+        () -> {
+          ON_SEQUENCER_THREAD.set(true);
+          try {
+            handler.run();
+          } finally {
+            ON_SEQUENCER_THREAD.set(false);
+          }
+          return null;
+        };
+    return switch (precedence) {
+      case FORKCHOICE_UPDATED -> {
+        final Supplier<Optional<JsonRpcRequestContext>> context =
+            Suppliers.memoize(() -> requestContext(request));
+        yield sequencer.forkchoiceUpdated(
+            // a request that cannot be read waits, and its call reports it
+            () -> context.get().map(this::dependsOnEarlierCalls).orElse(true), whole);
+      }
+      case NEW_PAYLOAD -> sequencer.newPayload(whole);
+    };
+  }
+
+  private static Optional<JsonRpcRequestContext> requestContext(final JsonObject request) {
+    try {
+      return Optional.of(new JsonRpcRequestContext(request.mapTo(JsonRpcRequest.class)));
+    } catch (final RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
   @Override
   public final JsonRpcResponse response(final JsonRpcRequestContext request) {
+    if (ON_SEQUENCER_THREAD.get()) {
+      return computeResponseSafely(request);
+    }
     final CompletableFuture<JsonRpcResponse> cf = new CompletableFuture<>();
     final Supplier<JsonRpcResponse> call = () -> computeResponseSafely(request);
     final Future<JsonRpcResponse> response =
