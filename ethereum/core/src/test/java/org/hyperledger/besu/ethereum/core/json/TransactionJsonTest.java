@@ -16,11 +16,13 @@ package org.hyperledger.besu.ethereum.core.json;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer.MIN_TRANSACTIONS_TO_DECODE_IN_PARALLEL;
 
 import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.Transaction;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +32,8 @@ import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonMappingException.Reference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import org.apache.tuweni.bytes.Bytes;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -50,9 +54,36 @@ class TransactionJsonTest {
     final Holder holder = mapper.readValue(json, Holder.class);
 
     assertThat(holder.transactions)
-        .isInstanceOf(ArrayList.class)
         .extracting(Transaction::getHash)
         .containsExactlyElementsOf(transactions.stream().map(Transaction::getHash).toList());
+    assertThat(BodyValidation.transactionsRoot(holder.transactions))
+        .isEqualTo(BodyValidation.transactionsRoot(new ArrayList<>(transactions)));
+  }
+
+  @Test
+  void listDeserializerHashesALongListsRootWhileDecodingIt() throws Exception {
+    final List<Transaction> transactions = transactions(LONG_LIST);
+    final String json = "{\"transactions\":" + mapper.writeValueAsString(transactions) + "}";
+
+    final Holder holder = mapper.readValue(json, Holder.class);
+
+    assertThat(holder.transactions)
+        .isInstanceOfSatisfying(
+            RootedTransactionList.class,
+            rooted ->
+                assertThat(rooted.transactionsRoot())
+                    .contains(BodyValidation.transactionsRoot(new ArrayList<>(transactions))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {SHORT_LIST, LONG_LIST})
+  void listDeserializerReportsTheFirstTransactionThatIsNotHex(final int count) throws Exception {
+    final List<String> encoded = encoded(count);
+    final int index = count / 2;
+    encoded.set(index, "0xzz");
+
+    assertDecodingFailsAt(
+        encoded, index, catchThrowable(() -> Bytes.fromHexString("0xzz")).getMessage());
   }
 
   @ParameterizedTest

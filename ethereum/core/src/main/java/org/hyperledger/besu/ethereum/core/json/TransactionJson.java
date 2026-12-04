@@ -14,16 +14,21 @@
  */
 package org.hyperledger.besu.ethereum.core.json;
 
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.encoding.EncodingContext;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionDecoder;
 import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
+import org.hyperledger.besu.ethereum.mainnet.BodyValidation;
 import org.hyperledger.besu.util.HexUtils;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 
@@ -91,6 +96,12 @@ public final class TransactionJson {
     public List<Transaction> deserialize(
         final JsonParser jsonParser, final DeserializationContext context) throws IOException {
       final String[] encoded = context.readValue(jsonParser, String[].class);
+      if (encoded.length >= MIN_TRANSACTIONS_TO_DECODE_IN_PARALLEL) {
+        final List<Transaction> rooted = decodeWhileHashingRoot(encoded);
+        if (rooted != null) {
+          return rooted;
+        }
+      }
       final Transaction[] decoded = new Transaction[encoded.length];
       final AtomicReference<Failure> firstFailure = new AtomicReference<>();
       final IntFunction<Transaction> decodeAt = i -> decodeAt(encoded, i, firstFailure);
@@ -99,11 +110,87 @@ public final class TransactionJson {
       } else {
         Arrays.setAll(decoded, decodeAt);
       }
+      throwIfFailed(firstFailure);
+      return new ArrayList<>(Arrays.asList(decoded));
+    }
+
+    /**
+     * Decodes the transactions while their root is hashed from the bytes they are decoded from.
+     *
+     * @return the transactions, or null if a transaction is not valid hex, which the caller reports
+     */
+    private static List<Transaction> decodeWhileHashingRoot(final String[] encoded)
+        throws JsonMappingException {
+      final Bytes[] opaque = new Bytes[encoded.length];
+      final AtomicReference<Failure> firstFailure = new AtomicReference<>();
+      Arrays.parallelSetAll(opaque, i -> bytesAt(encoded, i, firstFailure));
+      if (firstFailure.get() != null) {
+        return null;
+      }
+      final ForkJoinTask<Hash> root =
+          ForkJoinPool.commonPool()
+              .submit(() -> BodyValidation.transactionsRootOfOpaqueBytes(Arrays.asList(opaque)));
+      final Transaction[] decoded = new Transaction[encoded.length];
+      // the root is only that of the transactions if each encodes back to the bytes it came from
+      final AtomicBoolean encodesBack = new AtomicBoolean(true);
+      Arrays.parallelSetAll(decoded, i -> decodeAt(opaque, i, firstFailure, encodesBack));
+      if (firstFailure.get() != null || !encodesBack.get()) {
+        root.cancel(false);
+        throwIfFailed(firstFailure);
+        return new ArrayList<>(Arrays.asList(decoded));
+      }
+      return new RootedTransactionList(decoded, root);
+    }
+
+    private static Bytes bytesAt(
+        final String[] encoded, final int index, final AtomicReference<Failure> firstFailure) {
+      try {
+        if (encoded[index] == null) {
+          throw new IllegalArgumentException("Null transaction");
+        }
+        return Bytes.fromHexString(encoded[index]);
+      } catch (final RuntimeException e) {
+        recordFailure(firstFailure, index, e);
+        return null;
+      }
+    }
+
+    private static Transaction decodeAt(
+        final Bytes[] opaque,
+        final int index,
+        final AtomicReference<Failure> firstFailure,
+        final AtomicBoolean encodesBack) {
+      final Failure failure = firstFailure.get();
+      if (failure != null && failure.index() < index) {
+        return null;
+      }
+      try {
+        final Transaction transaction =
+            TransactionDecoder.decodeOpaqueBytes(opaque[index], EncodingContext.BLOCK_BODY);
+        if (!TransactionEncoder.encodeOpaqueBytes(transaction, EncodingContext.BLOCK_BODY)
+            .equals(opaque[index])) {
+          encodesBack.set(false);
+        }
+        return transaction;
+      } catch (final RuntimeException e) {
+        recordFailure(firstFailure, index, e);
+        return null;
+      }
+    }
+
+    private static void throwIfFailed(final AtomicReference<Failure> firstFailure)
+        throws JsonMappingException {
       final Failure failure = firstFailure.get();
       if (failure != null) {
         throw JsonMappingException.wrapWithPath(failure.cause(), List.class, failure.index());
       }
-      return new ArrayList<>(Arrays.asList(decoded));
+    }
+
+    private static void recordFailure(
+        final AtomicReference<Failure> firstFailure, final int index, final RuntimeException e) {
+      firstFailure.accumulateAndGet(
+          new Failure(index, e),
+          (current, next) -> current == null || next.index() < current.index() ? next : current);
     }
 
     // A failure is recorded rather than thrown: an exception thrown on a pool worker reaches the
@@ -121,9 +208,7 @@ public final class TransactionJson {
         }
         return decode(encoded[index]);
       } catch (final RuntimeException e) {
-        firstFailure.accumulateAndGet(
-            new Failure(index, e),
-            (current, next) -> current == null || next.index() < current.index() ? next : current);
+        recordFailure(firstFailure, index, e);
         return null;
       }
     }
