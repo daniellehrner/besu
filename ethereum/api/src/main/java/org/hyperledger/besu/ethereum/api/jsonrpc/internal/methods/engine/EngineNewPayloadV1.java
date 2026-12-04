@@ -301,9 +301,13 @@ public sealed class EngineNewPayloadV1<
       final PayloadPostExecutionValidationResultV1 postExecutionResult =
           validatePostExecution(reqId, requestParameters, block, executionResult);
 
-      lastExecutionTimeInNs = System.nanoTime() - startTimeNs;
-      logImportedBlockInfo(
-          block, lastExecutionTimeInNs, executionResult.getNbParallelizedTransactions());
+      final long executionTimeInNs = System.nanoTime() - startTimeNs;
+      lastExecutionTimeInNs = executionTimeInNs;
+      // left until after the reply, as formatting the line takes as long as some of the checks
+      queueAfterReply(
+          () ->
+              logImportedBlockInfo(
+                  block, executionTimeInNs, executionResult.getNbParallelizedTransactions()));
       return respondWithValid(
           reqId, blockParam, newBlockHeader, executionResult, postExecutionResult);
     } else {
