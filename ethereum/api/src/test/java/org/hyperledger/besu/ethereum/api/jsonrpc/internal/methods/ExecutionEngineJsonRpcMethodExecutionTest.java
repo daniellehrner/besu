@@ -48,6 +48,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import io.vertx.core.Vertx;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -355,6 +357,97 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
     assertThat(BlockBodyListDeserializer.currentEarlyDecoding()).isNull();
   }
 
+  @Test
+  public void aRequestHandledWholeIsAnsweredOnTheThreadOfItsSeries() throws Exception {
+    final OrderedStubEngineMethod method =
+        ordered(EngineOrderPrecedence.NEW_PAYLOAD, this::success);
+    final AtomicReference<String> thread = new AtomicReference<>();
+    final AtomicReference<JsonRpcResponse> response = new AtomicReference<>();
+
+    method
+        .handleOnSequencerThread(
+            new JsonObject(),
+            () -> {
+              thread.set(Thread.currentThread().getName());
+              response.set(call(method));
+            })
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(10, TimeUnit.SECONDS);
+
+    assertThat(thread.get()).startsWith("engine-new-payload");
+    assertThat(response.get().getType()).isEqualTo(RpcResponseType.SUCCESS);
+  }
+
+  @Test
+  public void workQueuedByANewPayloadHandledWholeRunsAfterItsReply() throws Exception {
+    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    final AtomicReference<OrderedStubEngineMethod> method = new AtomicReference<>();
+    method.set(
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              method.get().queue(() -> events.add("queued work"));
+              return success(req);
+            }));
+
+    method
+        .get()
+        .handleOnSequencerThread(
+            new JsonObject(),
+            () -> {
+              call(method.get());
+              events.add("reply");
+            })
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(10, TimeUnit.SECONDS);
+
+    assertThat(events).containsExactly("reply", "queued work");
+  }
+
+  @Test
+  public void forkchoiceUpdatedHandledWholeIsAskedAboutItsRequest() throws Exception {
+    final CountDownLatch newPayloadStarted = new CountDownLatch(1);
+    final CountDownLatch releaseNewPayload = new CountDownLatch(1);
+    final OrderedStubEngineMethod newPayload =
+        ordered(
+            EngineOrderPrecedence.NEW_PAYLOAD,
+            req -> {
+              newPayloadStarted.countDown();
+              await(releaseNewPayload);
+              return success(req);
+            });
+    final OrderedStubEngineMethod forkchoiceUpdated =
+        ordered(EngineOrderPrecedence.FORKCHOICE_UPDATED, () -> false, this::success);
+
+    final Future<JsonRpcResponse> newPayloadResponse = callers.submit(() -> call(newPayload));
+    try {
+      assertThat(newPayloadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      final AtomicReference<JsonRpcResponse> response = new AtomicReference<>();
+      forkchoiceUpdated
+          .handleOnSequencerThread(
+              new JsonObject()
+                  .put("jsonrpc", "2.0")
+                  .put("method", forkchoiceUpdated.getName())
+                  .put("params", new JsonArray().add("0x01"))
+                  .put("id", 7),
+              () -> response.set(call(forkchoiceUpdated)))
+          .toCompletionStage()
+          .toCompletableFuture()
+          .get(10, TimeUnit.SECONDS);
+
+      // it ran while the newPayload call received before it still ran, as it said it could
+      assertThat(newPayloadResponse).isNotDone();
+      assertThat(response.get().getType()).isEqualTo(RpcResponseType.SUCCESS);
+      assertThat(forkchoiceUpdated.asked.get().getRequest().getParams()).containsExactly("0x01");
+    } finally {
+      releaseNewPayload.countDown();
+    }
+    assertThat(newPayloadResponse.get(10, TimeUnit.SECONDS).getType())
+        .isEqualTo(RpcResponseType.SUCCESS);
+  }
+
   private JsonRpcResponse success(final JsonRpcRequestContext request) {
     return new JsonRpcSuccessResponse(request.getRequest().getId());
   }
@@ -463,6 +556,7 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
   }
 
   private static class OrderedStubEngineMethod extends OrderedExecutionJsonRpcMethod {
+    private final AtomicReference<JsonRpcRequestContext> asked = new AtomicReference<>();
     private final BooleanSupplier dependsOnEarlierCalls;
     private final Function<JsonRpcRequestContext, JsonRpcResponse> body;
 
@@ -502,6 +596,7 @@ public class ExecutionEngineJsonRpcMethodExecutionTest {
 
     @Override
     protected boolean dependsOnEarlierCalls(final JsonRpcRequestContext request) {
+      asked.set(request);
       return dependsOnEarlierCalls.getAsBoolean();
     }
 

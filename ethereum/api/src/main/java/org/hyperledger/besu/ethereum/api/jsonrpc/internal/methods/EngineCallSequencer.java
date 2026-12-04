@@ -14,8 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods;
 
-import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
-
 import java.util.Queue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -97,10 +95,11 @@ final class EngineCallSequencer implements Shareable {
    *     before it, asked once the forkchoiceUpdated calls received before it have finished and
    *     again each time one of those newPayload calls finishes
    * @param call the call
-   * @return the call's response
+   * @param <T> the type of the call's result
+   * @return the call's result
    */
-  synchronized Future<JsonRpcResponse> forkchoiceUpdated(
-      final BooleanSupplier dependsOnEarlierCalls, final Supplier<JsonRpcResponse> call) {
+  synchronized <T> Future<T> forkchoiceUpdated(
+      final BooleanSupplier dependsOnEarlierCalls, final Supplier<T> call) {
     final long earlierNewPayloads = newPayloadsReceived;
     final CompletableFuture<Void> done = new CompletableFuture<>();
     forkchoiceUpdatesDone = done;
@@ -123,12 +122,13 @@ final class EngineCallSequencer implements Shareable {
    * finished.
    *
    * @param call the call
-   * @return the call's response
+   * @param <T> the type of the call's result
+   * @return the call's result
    */
-  synchronized Future<JsonRpcResponse> newPayload(final Supplier<JsonRpcResponse> call) {
+  synchronized <T> Future<T> newPayload(final Supplier<T> call) {
     final CompletableFuture<Void> earlierForkchoiceUpdates = forkchoiceUpdatesDone;
     final long position = ++newPayloadsReceived;
-    final Promise<JsonRpcResponse> response = Promise.promise();
+    final Promise<T> response = Promise.promise();
     submit(
             newPayloadExecutor,
             () -> {
