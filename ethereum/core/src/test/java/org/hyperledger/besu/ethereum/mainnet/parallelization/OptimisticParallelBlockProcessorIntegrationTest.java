@@ -56,8 +56,8 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolScheduleBuilder;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpecAdapters;
-import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
+import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListAccountLookup;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -229,7 +229,7 @@ class OptimisticParallelBlockProcessorIntegrationTest {
             final BlockHashLookup blockHashLookup,
             final Wei blobGasPrice,
             final Optional<BlockAccessListBuilder> blockAccessListBuilder,
-            final Optional<BlockAccessList> blockAccessList,
+            final Optional<BlockAccessListAccountLookup> blockAccessList,
             final Optional<BlockHeader> maybeParentHeader) {
           final OptimisticConcurrentTransactionProcessor processor =
               new OptimisticConcurrentTransactionProcessor(transactionProcessor);

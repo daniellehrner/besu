@@ -211,7 +211,9 @@ class BalTransactionProcessorUnitTest {
       stubSuccessfulTransaction();
 
       new BalConcurrentTransactionProcessor(
-              transactionProcessor, mockEmptyBlockAccessList(), BalConfiguration.DEFAULT)
+              transactionProcessor,
+              BlockAccessListAccountLookup.of(mockEmptyBlockAccessList()),
+              BalConfiguration.DEFAULT)
           .runAsyncBlock(
               env.protocolContext(),
               env.blockHeader(),
