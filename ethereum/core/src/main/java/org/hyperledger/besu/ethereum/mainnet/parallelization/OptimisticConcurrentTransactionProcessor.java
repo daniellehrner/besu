@@ -31,6 +31,7 @@ import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator.StorageLoadSeeder;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
@@ -583,7 +584,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   /**
    * Runs a transaction on the parent state with the given slots set first, as the transactions
    * before it are expected to leave them. Only the seeds of accounts the parent state has, and of
-   * slots whose key is known, are set; the result holds the ones that were.
+   * slots whose key is known, are set. A slot it reads beyond them starts from {@link
+   * #predictedValues} when that gives a value. The result holds the seeds set and the values it
+   * started from that way.
    *
    * @param seeds the slot values to start from, by account
    * @return the run's result, or null if it could not run
@@ -611,6 +614,17 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         maybeParentHeader,
         null,
         seeds);
+  }
+
+  /**
+   * What the slots a refresh of the transaction reads beyond its seeds start from, or null for the
+   * parent's values, the default.
+   *
+   * @param transactionLocation the transaction's index in the block
+   * @return the seeder, or null
+   */
+  protected @Nullable StorageLoadSeeder predictedValues(final int transactionLocation) {
+    return null;
   }
 
   /**
@@ -662,7 +676,23 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       }
 
       if (seeds != null) {
-        contextBuilder.seeds(applySeeds(roundWorldStateUpdater, seeds));
+        final Map<Address, Map<StorageSlotKey, UInt256>> applied =
+            applySeeds(roundWorldStateUpdater, seeds);
+        contextBuilder.seeds(applied);
+        final StorageLoadSeeder predicted =
+            previousInChain == null ? predictedValues(transactionLocation) : null;
+        if (predicted != null) {
+          // a slot the refresh reads beyond its seeds starts from what the block is expected to
+          // leave there too, and is checked like a seed
+          roundWorldStateUpdater.setStorageLoadSeeder(
+              (address, slotKey) -> {
+                final UInt256 value = predicted.seed(address, slotKey);
+                if (value != null) {
+                  applied.computeIfAbsent(address, a -> new HashMap<>()).put(slotKey, value);
+                }
+                return value;
+              });
+        }
       }
 
       final WorldUpdater transactionUpdater = roundWorldStateUpdater.updater();
@@ -714,6 +744,8 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       // commit the accumulator in order to apply all the modifications
       transactionUpdater.commit();
       roundWorldStateUpdater.commit();
+      // later reads of the result, such as a chained run on top of it, see what it loaded only
+      roundWorldStateUpdater.setStorageLoadSeeder(null);
 
       contextBuilder
           .transactionAccumulator(ws.getAccumulator())
