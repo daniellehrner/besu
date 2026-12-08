@@ -26,11 +26,12 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Typed thread pools for block processing: one for CPU work (tx execution), one for IO (RocksDB
- * prefetch), one for parallel storage-trie updates, one for BAL state-root, one for refreshes of
- * speculative runs. Sizes, except of the refresh pool, which grows as needed, can be set with
- * system properties {@code besu.block.cpuThreads}, {@code besu.block.ioThreads}, {@code
- * besu.block.storageTrieThreads}, {@code besu.block.accountTrieThreads}, {@code
- * besu.block.stateRootThreads}. All threads are daemon.
+ * prefetch), one for preloading trie nodes, one for parallel storage-trie updates, one for BAL
+ * state-root, one for refreshes of speculative runs. Sizes, except of the refresh pool, which grows
+ * as needed, can be set with system properties {@code besu.block.cpuThreads}, {@code
+ * besu.block.ioThreads}, {@code besu.block.preloadThreads}, {@code besu.block.storageTrieThreads},
+ * {@code besu.block.accountTrieThreads}, {@code besu.block.stateRootThreads}. All threads are
+ * daemon.
  */
 public final class BlockProcessingExecutors {
 
@@ -40,6 +41,7 @@ public final class BlockProcessingExecutors {
 
   private static final int CPU_THREADS = intProperty("besu.block.cpuThreads", NCPU);
   private static final int IO_THREADS = intProperty("besu.block.ioThreads", NCPU * 2);
+  private static final int PRELOAD_THREADS = intProperty("besu.block.preloadThreads", NCPU);
   private static final int STORAGE_TRIE_THREADS =
       intProperty("besu.block.storageTrieThreads", NCPU * 2);
   private static final int ACCOUNT_TRIE_THREADS =
@@ -53,6 +55,12 @@ public final class BlockProcessingExecutors {
   // IO work: best-effort RocksDB prefetch/reads. Sized to device, not cores.
   private static final ExecutorService IO_EXECUTOR =
       Executors.newFixedThreadPool(IO_THREADS, namedDaemonThreadFactory("besu-block-io"));
+
+  // Trie node preloads: a stream of short reads requested while the block executes. Platform
+  // threads park as soon as the queue is empty, where the carriers of virtual threads scan for
+  // work first, on CPUs the block's transactions need.
+  private static final ExecutorService PRELOAD_EXECUTOR =
+      Executors.newFixedThreadPool(PRELOAD_THREADS, namedDaemonThreadFactory("besu-block-preload"));
 
   // Parallel per-account storage-trie updates during state-root commit. Work-stealing
   // suits many short independent tasks (same model as parallelStream / common pool).
@@ -103,6 +111,15 @@ public final class BlockProcessingExecutors {
    */
   public static ExecutorService ioExecutor() {
     return IO_EXECUTOR;
+  }
+
+  /**
+   * Pool for preloading the trie nodes on the paths of the accounts and slots a block reads.
+   *
+   * @return the preload executor
+   */
+  public static ExecutorService preloadExecutor() {
+    return PRELOAD_EXECUTOR;
   }
 
   /**

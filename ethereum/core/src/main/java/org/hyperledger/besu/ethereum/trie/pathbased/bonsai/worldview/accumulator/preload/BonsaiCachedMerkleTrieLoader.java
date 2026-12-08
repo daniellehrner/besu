@@ -19,6 +19,7 @@ import static org.hyperledger.besu.metrics.BesuMetricCategory.BLOCKCHAIN;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockProcessingExecutors;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
 import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.storage.BonsaiWorldStateKeyValueStorage;
@@ -29,8 +30,6 @@ import org.hyperledger.besu.metrics.ObservableMetricsSystem;
 
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -42,8 +41,6 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
 public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
-
-  private static final ExecutorService VIRTUAL_POOL = Executors.newVirtualThreadPerTaskExecutor();
 
   private static final int ACCOUNT_CACHE_SIZE = 100_000;
   private static final int STORAGE_CACHE_SIZE = 200_000;
@@ -76,7 +73,7 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
       final Address account) {
     CompletableFuture.runAsync(
         () -> cacheAccountNodes(worldStateKeyValueStorage, worldStateRootHash, account),
-        VIRTUAL_POOL);
+        BlockProcessingExecutors.preloadExecutor());
   }
 
   @VisibleForTesting
@@ -124,7 +121,7 @@ public class BonsaiCachedMerkleTrieLoader implements StorageSubscriber {
     }
     CompletableFuture.runAsync(
         () -> cacheStorageNodes(worldStateKeyValueStorage, account, storageRoot, slotKey),
-        VIRTUAL_POOL);
+        BlockProcessingExecutors.preloadExecutor());
   }
 
   @VisibleForTesting
