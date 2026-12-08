@@ -111,6 +111,20 @@ public class Util {
    * @return the root hash of the MPT
    */
   public static Hash getRootFromListOfBytes(final List<Bytes> bytes) {
+    return getRootFromListOfBytes(bytes, MIN_ENTRIES_TO_HASH_IN_PARALLEL);
+  }
+
+  /**
+   * Calculates the root of an MPT based on it's entries, hashing its subtries in parallel once the
+   * list has the given number of entries.
+   *
+   * @param bytes list of the entries strictly ordered by index, starting at 0
+   * @param minEntriesToHashInParallel the number of entries from which the subtries are hashed in
+   *     parallel
+   * @return the root hash of the MPT
+   */
+  public static Hash getRootFromListOfBytes(
+      final List<Bytes> bytes, final int minEntriesToHashInParallel) {
     if (bytes.isEmpty()) {
       return Hash.EMPTY_TRIE_HASH;
     }
@@ -121,7 +135,7 @@ public class Util {
               trie.put(indexKey(i), bytes.get(i));
             });
     return Hash.wrap(
-        parallelRootHashingEnabled && bytes.size() >= MIN_ENTRIES_TO_HASH_IN_PARALLEL
+        parallelRootHashingEnabled && bytes.size() >= minEntriesToHashInParallel
             ? trie.getRootHashInParallel(PARALLEL_HASH_DEPTH)
             : trie.getRootHash());
   }
