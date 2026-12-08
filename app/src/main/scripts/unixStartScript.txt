@@ -117,7 +117,14 @@ else
     die "Java version must be at least 25 (detected: \$JAVA_VERSION)"
 fi
 
-# Increase the maximum file descriptors if we can.
+<% if ( applicationName == 'besu' ) { %># Back the Java heap with transparent huge pages where the kernel hands them out on request: the
+# large in-memory state caches then cost far fewer TLB misses. The JVM rejects the option outside
+# Linux, and a kernel that always uses huge pages needs no request.
+if [ "`uname`" = "Linux" ] && grep -q '\\[madvise\\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null ; then
+    DEFAULT_JVM_OPTS="\$DEFAULT_JVM_OPTS \\"-XX:+UseTransparentHugePages\\""
+fi
+
+<% } %># Increase the maximum file descriptors if we can.
 if [ "\$cygwin" = "false" -a "\$darwin" = "false" -a "\$nonstop" = "false" ] ; then
     MAX_FD_LIMIT=`ulimit -H -n`
     if [ \$? -eq 0 ] ; then
