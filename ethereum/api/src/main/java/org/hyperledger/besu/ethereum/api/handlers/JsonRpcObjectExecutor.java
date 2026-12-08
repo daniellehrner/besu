@@ -23,6 +23,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.InvalidJsonR
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcErrorResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.JsonRpcResponse;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
+import org.hyperledger.besu.ethereum.core.json.TransactionJson.BlockBodyListDeserializer;
 import org.hyperledger.besu.plugin.services.rpc.RpcResponseType;
 
 import java.io.IOException;
@@ -60,8 +61,11 @@ public class JsonRpcObjectExecutor extends AbstractJsonRpcExecutor {
     }
 
     lazyTraceLogger(jsonRequest::toString);
+    // the parameters take the transactions decoded while the request arrived
     final JsonRpcResponse jsonRpcResponse =
-        executeRequest(jsonRpcExecutor, tracer, jsonRequest, ctx);
+        BlockBodyListDeserializer.withEarlyDecoding(
+            ctx.get(StreamingPayloadReader.EARLY_DECODING),
+            () -> executeRequest(jsonRpcExecutor, tracer, jsonRequest, ctx));
     handleJsonObjectResponse(response, jsonRpcResponse, ctx);
   }
 

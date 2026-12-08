@@ -19,10 +19,12 @@ import static org.apache.tuweni.net.tls.VertxTrustOptions.allowlistClients;
 import static org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils.truncToken;
 
 import org.hyperledger.besu.ethereum.api.handlers.HandlerFactory;
+import org.hyperledger.besu.ethereum.api.handlers.StreamingPayloadReader;
 import org.hyperledger.besu.ethereum.api.handlers.TimeoutOptions;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.AuthenticationUtils;
 import org.hyperledger.besu.ethereum.api.jsonrpc.authentication.DefaultAuthenticationService;
+import org.hyperledger.besu.ethereum.api.jsonrpc.context.ContextKey;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.AuthenticatedJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.BaseJsonRpcProcessor;
 import org.hyperledger.besu.ethereum.api.jsonrpc.execution.JsonRpcExecutor;
@@ -33,6 +35,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.health.HealthService;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.exception.Logging403ErrorHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.ExecutionEngineJsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.JsonRpcMethod;
+import org.hyperledger.besu.ethereum.api.jsonrpc.internal.methods.OrderedExecutionJsonRpcMethod;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketConfiguration;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.WebSocketMessageHandler;
 import org.hyperledger.besu.ethereum.api.jsonrpc.websocket.subscription.SubscriptionManager;
@@ -89,6 +92,7 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.http.ServerWebSocketHandshake;
+import io.vertx.core.json.JsonObject;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.core.net.PfxOptions;
 import io.vertx.core.net.SocketAddress;
@@ -502,6 +506,12 @@ public class EngineJsonRpcService {
                 .addOriginWithRegex(buildCorsRegexFromConfig())
                 .allowedHeader("*")
                 .allowedHeader("content-type"));
+    // reads a large request as it arrives, the body handler then lets it through
+    router
+        .route()
+        .handler(
+            StreamingPayloadReader.handler(
+                config.getMaxRequestContentLength(), this::isAuthenticated));
     router
         .route()
         .handler(
@@ -527,32 +537,28 @@ public class EngineJsonRpcService {
         .handler(HandlerFactory.jsonRpcParser())
         .handler(
             HandlerFactory.timeout(new TimeoutOptions(config.getHttpTimeoutSec()), rpcMethods));
-    if (authenticationService.isPresent()) {
-      mainRoute.blockingHandler(
-          HandlerFactory.jsonRpcExecutor(
-              new JsonRpcExecutor(
-                  new AuthenticatedJsonRpcProcessor(
-                      new TimedJsonRpcProcessor(
-                          new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
-                          requestTimer),
-                      authenticationService.get(),
-                      config.getNoAuthRpcApis()),
-                  rpcMethods),
-              tracer,
-              config),
-          false);
-    } else {
-      mainRoute.blockingHandler(
-          HandlerFactory.jsonRpcExecutor(
-              new JsonRpcExecutor(
-                  new TimedJsonRpcProcessor(
-                      new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
-                      requestTimer),
-                  rpcMethods),
-              tracer,
-              config),
-          false);
-    }
+    final Handler<RoutingContext> executor =
+        authenticationService.isPresent()
+            ? HandlerFactory.jsonRpcExecutor(
+                new JsonRpcExecutor(
+                    new AuthenticatedJsonRpcProcessor(
+                        new TimedJsonRpcProcessor(
+                            new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
+                            requestTimer),
+                        authenticationService.get(),
+                        config.getNoAuthRpcApis()),
+                    rpcMethods),
+                tracer,
+                config)
+            : HandlerFactory.jsonRpcExecutor(
+                new JsonRpcExecutor(
+                    new TimedJsonRpcProcessor(
+                        new TracedJsonRpcProcessor(new BaseJsonRpcProcessor(), metricsSystem),
+                        requestTimer),
+                    rpcMethods),
+                tracer,
+                config);
+    mainRoute.handler(ctx -> handleOrderedCall(ctx, executor)).blockingHandler(executor, false);
 
     if (authenticationService.isPresent()) {
       router
@@ -568,6 +574,46 @@ public class EngineJsonRpcService {
           .handler(DefaultAuthenticationService::handleDisabledLogin);
     }
     return router;
+  }
+
+  /**
+   * Whether a request carries a valid token, known before its body is read. A token whose check
+   * does not finish at once counts as not valid here.
+   */
+  private boolean isAuthenticated(final HttpServerRequest request) {
+    if (authenticationService.isEmpty()) {
+      return true;
+    }
+    final String token =
+        AuthenticationUtils.getJwtTokenFromAuthorizationHeaderValue(
+            request.getHeader("Authorization"));
+    if (token == null) {
+      return false;
+    }
+    final boolean[] valid = {false};
+    authenticationService.get().authenticate(token, user -> valid[0] = user.isPresent());
+    return valid[0];
+  }
+
+  /**
+   * Handles a call whose method runs in the order of the engine calls on the thread its calls run
+   * on, which answers it, and leaves any other call to the next handler.
+   */
+  private void handleOrderedCall(final RoutingContext ctx, final Handler<RoutingContext> executor) {
+    if (ctx.get(ContextKey.REQUEST_BODY_AS_JSON_OBJECT.name()) instanceof JsonObject request
+        && request.getValue("method") instanceof String name
+        && rpcMethods.get(name) instanceof OrderedExecutionJsonRpcMethod ordered) {
+      ordered
+          .handleOnSequencerThread(request, () -> executor.handle(ctx))
+          .onFailure(
+              e -> {
+                if (!ctx.response().ended()) {
+                  ctx.fail(e);
+                }
+              });
+    } else {
+      ctx.next();
+    }
   }
 
   private void createSpan(final RoutingContext routingContext) {

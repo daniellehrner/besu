@@ -19,8 +19,10 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcPara
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.parameters.JsonRpcParameter.JsonRpcParameterException;
 import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -56,6 +58,39 @@ public class JsonRpcRequest {
       throw new InvalidJsonRpcRequestException(
           "Field 'method' is required", RpcErrorType.INVALID_METHOD_PARAMS);
     }
+  }
+
+  /**
+   * Builds a request from a parsed one whose values need no conversion, as mapping it would.
+   *
+   * @param tree the parsed request, of maps, lists, strings, whole numbers, booleans and nulls
+   * @return the request, or empty if its values need mapping
+   */
+  public static Optional<JsonRpcRequest> fromTree(final Map<String, Object> tree) {
+    final Object version = tree.get("jsonrpc");
+    final Object method = tree.get("method");
+    final Object params = tree.get("params");
+    final Object id = tree.get("id");
+    if ((version != null && !(version instanceof String))
+        || !(method instanceof String)
+        || (params != null && !(params instanceof List))
+        || (id != null
+            && !(id instanceof String
+                || id instanceof Integer
+                || id instanceof Long
+                || id instanceof BigInteger))) {
+      return Optional.empty();
+    }
+
+    final JsonRpcRequest request =
+        new JsonRpcRequest(
+            (String) version,
+            (String) method,
+            params == null ? null : ((List<?>) params).toArray());
+    if (tree.containsKey("id")) {
+      request.setId(id == null ? null : new JsonRpcRequestId(id));
+    }
+    return Optional.of(request);
   }
 
   @JsonGetter("id")

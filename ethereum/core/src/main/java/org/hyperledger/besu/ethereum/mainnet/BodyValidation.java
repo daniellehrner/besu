@@ -30,11 +30,13 @@ import org.hyperledger.besu.ethereum.core.encoding.TransactionEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.WithdrawalEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncoder;
 import org.hyperledger.besu.ethereum.core.encoding.receipt.TransactionReceiptEncodingConfiguration;
+import org.hyperledger.besu.ethereum.core.json.RootedTransactionList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.rlp.RLP;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -58,11 +60,27 @@ public final class BodyValidation {
    * @return the transaction root
    */
   public static Hash transactionsRoot(final List<Transaction> transactions) {
+    if (transactions instanceof RootedTransactionList rooted) {
+      final Optional<Hash> root = rooted.transactionsRoot();
+      if (root.isPresent()) {
+        return root.get();
+      }
+    }
     final List<Bytes> encoded =
         encode(
             transactions, t -> TransactionEncoder.encodeOpaqueBytes(t, EncodingContext.BLOCK_BODY));
 
     return Util.getRootFromListOfBytes(encoded, MIN_ENTRIES_TO_ROOT_IN_PARALLEL);
+  }
+
+  /**
+   * Generates the transaction root from the block body encoding of each transaction.
+   *
+   * @param opaqueBytes the block body encoding of each transaction
+   * @return the transaction root
+   */
+  public static Hash transactionsRootOfOpaqueBytes(final List<Bytes> opaqueBytes) {
+    return Util.getRootFromListOfBytes(opaqueBytes, MIN_ENTRIES_TO_ROOT_IN_PARALLEL);
   }
 
   /**

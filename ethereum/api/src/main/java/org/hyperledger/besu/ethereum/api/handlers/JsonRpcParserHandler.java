@@ -20,6 +20,7 @@ import org.hyperledger.besu.ethereum.api.jsonrpc.internal.response.RpcErrorType;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 import com.fasterxml.jackson.core.JsonFactory;
@@ -82,7 +83,11 @@ public class JsonRpcParserHandler {
         errorResponse(response, RpcErrorType.PARSE_ERROR);
       } else {
         try {
-          ctx.put(ContextKey.REQUEST_BODY_AS_JSON_OBJECT.name(), ctx.body().asJsonObject());
+          // a request parsed as it arrived is not parsed again
+          final Map<String, Object> parsed = ctx.get(StreamingPayloadReader.PARSED_REQUEST);
+          ctx.put(
+              ContextKey.REQUEST_BODY_AS_JSON_OBJECT.name(),
+              parsed != null ? new JsonObject(parsed) : ctx.body().asJsonObject());
         } catch (DecodeException | ClassCastException jsonObjectDecodeException) {
           try {
             final JsonArray batchRequest = ctx.body().asJsonArray();
