@@ -44,6 +44,45 @@ public class LogsBloomFilter extends BytesHolder {
   private static final int LEAST_SIGNIFICANT_BYTE = 0xFF;
   private static final int LEAST_SIGNIFICANT_THREE_BITS = 0x7;
   private static final int BITS_IN_BYTE = 8;
+  private static final int BLOOM_BIT_WIDTH = 11;
+  private static final long BLOOM_BIT_MASK = (1L << BLOOM_BIT_WIDTH) - 1;
+
+  /**
+   * The bloom bits of recently inserted values. Most logs come from a few hundred token contracts
+   * with a handful of event signatures, so the same addresses and topics are hashed over and over.
+   * A direct-mapped table; a collision only costs a recomputation.
+   */
+  private static final class BloomBits {
+    private static final int SIZE = 8192;
+    private static final Entry[] TABLE = new Entry[SIZE];
+
+    private record Entry(Bytes value, long bits) {}
+
+    private BloomBits() {}
+
+    /**
+     * The low order 11 bits of the first three double-bytes of the value's KECCAK256 hash, packed
+     * into one long, 11 bits each.
+     */
+    static long of(final Bytes value) {
+      final int h = value.hashCode();
+      final int slot = (h ^ (h >>> 16)) & (SIZE - 1);
+      final Entry entry = TABLE[slot];
+      if (entry != null && entry.value().equals(value)) {
+        return entry.bits();
+      }
+      final Bytes hash = keccak256(value);
+      long bits = 0;
+      for (int counter = 0; counter < 6; counter += 2) {
+        final long bloomBit =
+            ((long) (hash.get(counter) & LEAST_SIGNIFICANT_THREE_BITS) << BITS_IN_BYTE)
+                + (hash.get(counter + 1) & LEAST_SIGNIFICANT_BYTE);
+        bits |= bloomBit << (counter / 2 * BLOOM_BIT_WIDTH);
+      }
+      TABLE[slot] = new Entry(value.copy(), bits);
+      return bits;
+    }
+  }
 
   /** Instantiates a new Logs bloom filter. */
   public LogsBloomFilter() {
@@ -233,7 +272,10 @@ public class LogsBloomFilter extends BytesHolder {
      * @return the builder
      */
     public Builder insertBytes(final Bytes value) {
-      setBits(keccak256(value));
+      final long bits = BloomBits.of(value);
+      setBit((int) (bits & BLOOM_BIT_MASK));
+      setBit((int) ((bits >>> BLOOM_BIT_WIDTH) & BLOOM_BIT_MASK));
+      setBit((int) (bits >>> (2 * BLOOM_BIT_WIDTH)));
       return this;
     }
 
@@ -244,21 +286,6 @@ public class LogsBloomFilter extends BytesHolder {
      */
     public LogsBloomFilter build() {
       return new LogsBloomFilter(data);
-    }
-
-    /**
-     * Discover the low order 11-bits, of the first three double-bytes, of the KECCAK256 hash, of
-     * each value and update the bloom filter accordingly.
-     *
-     * @param hashValue The hash of the log item.
-     */
-    private void setBits(final Bytes hashValue) {
-      for (int counter = 0; counter < 6; counter += 2) {
-        final int setBloomBit =
-            ((hashValue.get(counter) & LEAST_SIGNIFICANT_THREE_BITS) << BITS_IN_BYTE)
-                + (hashValue.get(counter + 1) & LEAST_SIGNIFICANT_BYTE);
-        setBit(setBloomBit);
-      }
     }
 
     private void setBit(final int index) {

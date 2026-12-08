@@ -14,6 +14,8 @@
  */
 package org.hyperledger.besu.evm.log;
 
+import static org.hyperledger.besu.crypto.Hash.keccak256;
+
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Log;
 import org.hyperledger.besu.datatypes.LogTopic;
@@ -21,8 +23,10 @@ import org.hyperledger.besu.datatypes.LogsBloomFilter;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.MutableBytes;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -60,5 +64,44 @@ class LogsBloomFilterTest {
         .isEqualTo(
             Bytes.fromHexString(
                 "0x00000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000000000040000000000000000000000000000000000000000000000000000000"));
+  }
+
+  @Test
+  void insertsTheSameBitsForRepeatedAndFreshValues() {
+    final Random random = new Random(42);
+    final List<Bytes> values = new ArrayList<>();
+    for (int i = 0; i < 20_000; i++) {
+      final byte[] value = new byte[random.nextBoolean() ? 20 : 32];
+      random.nextBytes(value);
+      values.add(Bytes.wrap(value));
+    }
+    // every value twice, so the second insertion can take a remembered result
+    for (int round = 0; round < 2; round++) {
+      for (final Bytes value : values) {
+        Assertions.assertThat(LogsBloomFilter.builder().insertBytes(value).build().getBytes())
+            .isEqualTo(referenceBloom(value));
+      }
+    }
+  }
+
+  @Test
+  void aValueChangedAfterInsertionIsHashedAgain() {
+    final MutableBytes value = MutableBytes.create(32);
+    value.set(0, (byte) 1);
+    LogsBloomFilter.builder().insertBytes(value);
+    value.set(0, (byte) 2);
+
+    Assertions.assertThat(LogsBloomFilter.builder().insertBytes(value).build().getBytes())
+        .isEqualTo(referenceBloom(value));
+  }
+
+  private static Bytes referenceBloom(final Bytes value) {
+    final Bytes hash = keccak256(value);
+    final byte[] bloom = new byte[LogsBloomFilter.BYTE_SIZE];
+    for (int counter = 0; counter < 6; counter += 2) {
+      final int bit = ((hash.get(counter) & 0x7) << 8) + (hash.get(counter + 1) & 0xff);
+      bloom[LogsBloomFilter.BYTE_SIZE - 1 - bit / 8] |= (byte) (1 << (bit % 8));
+    }
+    return Bytes.wrap(bloom);
   }
 }
