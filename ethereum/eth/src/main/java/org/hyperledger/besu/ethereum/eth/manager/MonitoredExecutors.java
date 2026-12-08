@@ -42,6 +42,32 @@ public class MonitoredExecutors {
     return newFixedThreadPool(name, maxWorkerCount, new LinkedBlockingQueue<>(), metricsSystem);
   }
 
+  /**
+   * A fixed pool whose threads stay once started. A pool whose idle threads time out starts a new
+   * thread for every task while fewer threads than its size are alive, so a pool used for a few
+   * tasks now and then never keeps a thread and starts one per task.
+   *
+   * @param name the name of the pool's threads and metrics
+   * @param maxWorkerCount the number of threads
+   * @param metricsSystem the metrics system
+   * @return the pool
+   */
+  public static ExecutorService newFixedThreadPoolKeepingThreads(
+      final String name, final int maxWorkerCount, final MetricsSystem metricsSystem) {
+    return newMonitoredExecutor(
+        name,
+        metricsSystem,
+        (rejectedExecutionHandler, threadFactory) ->
+            new ThreadPoolExecutor(
+                maxWorkerCount,
+                maxWorkerCount,
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                threadFactory,
+                rejectedExecutionHandler));
+  }
+
   public static ExecutorService newBoundedThreadPool(
       final String name,
       final int maxWorkerCount,
